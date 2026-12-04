@@ -16,7 +16,7 @@ data class DiagnosticDump(
     val parseSummary: String
 ) {
     fun formatForClipboard(): String = buildString {
-        appendLine("=== SEMÁFORO CORRIDAS v1.0.4 · DUMP DIAGNÓSTICO ===")
+        appendLine("=== SEMÁFORO CORRIDAS v1.1.0 · DUMP DIAGNÓSTICO ===")
         appendLine("Horário: $timestamp")
         appendLine("Pacote: $packageName")
         appendLine("Contém R$: $hasMonetarySignal")

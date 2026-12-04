@@ -2,10 +2,16 @@ package com.semaforocorridas.app.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.semaforocorridas.app.data.DiagnosticStore
 import com.semaforocorridas.app.data.UserPreferencesRepository
 import com.semaforocorridas.app.domain.PricingConfig
@@ -19,24 +25,36 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Serviço de Acessibilidade híbrido 100% offline e orientado a eventos:
+ * 1. Tenta primeiro ler a Árvore de Acessibilidade (custo zero de CPU).
+ * 2. Quando a 99 ou a Uber blindam o card da corrida (como "1 corrida(s) nas opções de corridas"
+ *    sem expor R$/km/min na árvore), dispara sob demanda 1 único AccessibilityService.takeScreenshot
+ *    (Android 11+, SEM MediaProjection e SEM loop) recortando a área do card e roda ML Kit OCR offline.
+ */
 class OfferAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var prefsRepo: UserPreferencesRepository
     private lateinit var overlayManager: OverlayManager
+    private lateinit var textRecognizer: TextRecognizer
 
     @Volatile
     private var currentConfig: PricingConfig = PricingConfig()
 
     private var lastProcessedElapsedMs: Long = 0L
+    private var lastOcrElapsedMs: Long = 0L
     private var lastOfferFingerprint: String? = null
+    private val ocrInFlight = AtomicBoolean(false)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         DiagnosticStore.setServiceConnected(true)
         prefsRepo = UserPreferencesRepository(applicationContext)
         overlayManager = OverlayManager(applicationContext)
+        textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
         serviceScope.launch {
             prefsRepo.configFlow.collectLatest { config ->
@@ -52,11 +70,12 @@ class OfferAccessibilityService : AccessibilityService() {
         val config = currentConfig
         val discoverAny = config.diagnosticModeEnabled && config.discoverAnyPackageTemp
         val eventPkg = event.packageName?.toString()
-        val isWindowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        val isWindowTransition = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
 
         if (isIgnoredSystemOrLauncher(eventPkg)) return
 
-        if (!discoverAny && !isWindowsChanged && (eventPkg == null || eventPkg !in config.monitoredPackages)) {
+        if (!discoverAny && !isWindowTransition && (eventPkg == null || eventPkg !in config.monitoredPackages)) {
             return
         }
 
@@ -90,65 +109,197 @@ class OfferAccessibilityService : AccessibilityService() {
             return
         }
 
-        val hasMonetary = TextNormalizer.containsMonetarySignal(rawTexts)
-        if (!hasMonetary) {
-            if (config.diagnosticModeEnabled && rawTexts.isNotEmpty()) {
-                DiagnosticStore.record(
-                    packageName = detectedPkg,
-                    hasMonetarySignal = false,
-                    isOfferCandidate = false,
-                    rawLines = rawTexts,
-                    mergedLines = emptyList(),
-                    parseSummary = "Sem padrão R$ na tela lida"
-                )
-            }
-            if (overlayManager.isShowing()) {
-                overlayManager.hide()
-                lastOfferFingerprint = null
-            }
+        // Passo 1: tenta leitura direta via Árvore de Acessibilidade (custo zero)
+        val parsedDirect = OfferParserDispatcher.parse(detectedPkg, rawTexts)
+        if (parsedDirect != null && parsedDirect.hasValidFare && parsedDirect.totalDistanceKm > 0.0 && parsedDirect.totalTripMinutesWithoutBuffer > 0.0) {
+            handleParsedOffer(detectedPkg, rawTexts, parsedDirect, config, sourceTag = "Árvore")
             return
         }
 
-        val parsed = OfferParserDispatcher.parse(detectedPkg, rawTexts)
-        val merged = if (config.diagnosticModeEnabled) {
-            TextNormalizer.mergeFragmentedNodes(rawTexts)
-        } else {
-            emptyList()
-        }
-
-        if (parsed == null) {
-            if (config.diagnosticModeEnabled) {
-                DiagnosticStore.record(
-                    packageName = detectedPkg,
-                    hasMonetarySignal = true,
-                    isOfferCandidate = false,
-                    rawLines = rawTexts,
-                    mergedLines = merged,
-                    parseSummary = "Tela com R$ ignorada (sem botão Aceitar ou trechos km/min)"
-                )
-            }
-            if (overlayManager.isShowing()) {
-                overlayManager.hide()
-                lastOfferFingerprint = null
-            }
+        // Passo 2: se a árvore veio blindada (ex.: 99 exibindo "1 corrida(s) nas opções de corridas"
+        // ou Uber abrindo modal sem expor os nós), aciona fallback OCR offline sob demanda (1 frame)
+        if (shouldTriggerOnDemandOcr(detectedPkg, rawTexts, isWindowTransition, now)) {
+            triggerOnDemandOcr(detectedPkg, config)
             return
         }
 
+        // Registra diagnóstico se ativo (sem sobrescrever oferta recente)
+        if (config.diagnosticModeEnabled && rawTexts.isNotEmpty()) {
+            val hasMonetary = TextNormalizer.containsMonetarySignal(rawTexts)
+            DiagnosticStore.record(
+                packageName = detectedPkg,
+                hasMonetarySignal = hasMonetary,
+                isOfferCandidate = false,
+                rawLines = rawTexts,
+                mergedLines = if (hasMonetary) TextNormalizer.mergeFragmentedNodes(rawTexts) else emptyList(),
+                parseSummary = if (hasMonetary) "Tela com R$ ignorada (sem oferta completa)" else "Sem padrão R$ na tela lida"
+            )
+        }
+    }
+
+    private fun shouldTriggerOnDemandOcr(
+        pkg: String,
+        rawTexts: List<String>,
+        isWindowTransition: Boolean,
+        nowElapsedMs: Long
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        if (ocrInFlight.get()) return false
+        if (nowElapsedMs - lastOcrElapsedMs < OCR_COOLDOWN_MS) return false
+
+        val joinedLower = rawTexts.joinToString(" ").lowercase()
+
+        // Nunca dispara OCR se o motorista estiver offline na tela inicial
+        if (joinedLower.contains("você está offline") || joinedLower.contains("voce esta offline")) {
+            return false
+        }
+
+        // Gatilhos específicos da 99 (ex.: dump real "Toque para selecionar uma" / "1 corrida(s) nas opções de corridas")
+        val has99OfferHint = joinedLower.contains("opções de corridas") ||
+            joinedLower.contains("opcoes de corridas") ||
+            joinedLower.contains("corrida(s)") ||
+            joinedLower.contains("toque para selecionar") ||
+            joinedLower.contains("não afeta") ||
+            joinedLower.contains("nao afeta") ||
+            joinedLower.contains("aceitar")
+
+        if (has99OfferHint) return true
+
+        // Gatilhos de abertura de modal/card na Uber ou na 99
+        val is99Pkg = pkg.contains("99", ignoreCase = true) || pkg.contains("didi", ignoreCase = true)
+        if (isWindowTransition && (is99Pkg || rawTexts.size <= 20)) {
+            return true
+        }
+
+        return false
+    }
+
+    private fun triggerOnDemandOcr(pkg: String, config: PricingConfig) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (!ocrInFlight.compareAndSet(false, true)) return
+        lastOcrElapsedMs = SystemClock.elapsedRealtime()
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val softwareBitmap = try {
+                            val hb = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(hb, cs)
+                                hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            } finally {
+                                hb.close()
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        if (softwareBitmap == null) {
+                            ocrInFlight.set(false)
+                            return
+                        }
+
+                        // Recorta apenas os 68% inferiores da tela (área do card de oferta na Uber e 99),
+                        // ignorando a barra de status e o topo do mapa para OCR mais rápido e sem ruído.
+                        val cropTop = (softwareBitmap.height * 0.32f).toInt().coerceIn(0, softwareBitmap.height - 1)
+                        val cropHeight = (softwareBitmap.height - cropTop).coerceAtLeast(1)
+                        val croppedBitmap = try {
+                            Bitmap.createBitmap(softwareBitmap, 0, cropTop, softwareBitmap.width, cropHeight)
+                        } catch (_: Exception) {
+                            softwareBitmap
+                        }
+                        if (croppedBitmap !== softwareBitmap) {
+                            softwareBitmap.recycle()
+                        }
+
+                        val inputImage = InputImage.fromBitmap(croppedBitmap, 0)
+                        textRecognizer.process(inputImage)
+                            .addOnSuccessListener { visionText ->
+                                val ocrLines = visionText.textBlocks
+                                    .flatMap { it.lines }
+                                    .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
+                                    .map { it.text.trim() }
+                                    .filter { it.isNotEmpty() }
+
+                                val parsed = OfferParserDispatcher.parse(pkg, ocrLines)
+                                if (parsed != null) {
+                                    handleParsedOffer(pkg, ocrLines, parsed, config, sourceTag = "OCR")
+                                } else if (config.diagnosticModeEnabled && ocrLines.isNotEmpty()) {
+                                    val hasR = TextNormalizer.containsMonetarySignal(ocrLines)
+                                    DiagnosticStore.record(
+                                        packageName = "$pkg [OCR]",
+                                        hasMonetarySignal = hasR,
+                                        isOfferCandidate = false,
+                                        rawLines = ocrLines,
+                                        mergedLines = if (hasR) TextNormalizer.mergeFragmentedNodes(ocrLines) else emptyList(),
+                                        parseSummary = "[OCR] Sem oferta completa na tela"
+                                    )
+                                }
+                            }
+                            .addOnFailureListener { err ->
+                                if (config.diagnosticModeEnabled) {
+                                    DiagnosticStore.record(
+                                        packageName = "$pkg [OCR]",
+                                        hasMonetarySignal = false,
+                                        isOfferCandidate = false,
+                                        rawLines = listOf("Erro OCR: ${err.message}"),
+                                        mergedLines = emptyList(),
+                                        parseSummary = "Falha no OCR local"
+                                    )
+                                }
+                            }
+                            .addOnCompleteListener {
+                                croppedBitmap.recycle()
+                                ocrInFlight.set(false)
+                            }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (config.diagnosticModeEnabled) {
+                            DiagnosticStore.record(
+                                packageName = "$pkg [OCR]",
+                                hasMonetarySignal = false,
+                                isOfferCandidate = false,
+                                rawLines = listOf("takeScreenshot errorCode=$errorCode"),
+                                mergedLines = emptyList(),
+                                parseSummary = "Captura sob demanda falhou (código $errorCode)"
+                            )
+                        }
+                        ocrInFlight.set(false)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            ocrInFlight.set(false)
+        }
+    }
+
+    private fun handleParsedOffer(
+        pkg: String,
+        rawLines: List<String>,
+        parsed: com.semaforocorridas.app.domain.ParsedOffer,
+        config: PricingConfig,
+        sourceTag: String
+    ) {
         val evaluation = RideCalculator.evaluate(parsed, config)
 
         if (config.diagnosticModeEnabled) {
             val summary = if (evaluation.isPartialRead) {
-                "Leitura parcial (fare=${parsed.offerAmountBrl}, km=${parsed.totalDistanceKm}, min=${parsed.totalTripMinutesWithoutBuffer})"
+                "[$sourceTag] Leitura parcial (fare=${parsed.offerAmountBrl}, km=${parsed.totalDistanceKm}, min=${parsed.totalTripMinutesWithoutBuffer})"
             } else {
-                "${evaluation.platform.displayName} | ${evaluation.light} | R$%.2f/h | R$%.2f/km | Lucro R$%.2f"
+                "[$sourceTag] ${evaluation.platform.displayName} | ${evaluation.light} | R$%.2f/h | R$%.2f/km | Lucro R$%.2f"
                     .format(evaluation.netPerHourBrl, evaluation.netPerKmBrl, evaluation.netProfitBrl)
             }
             DiagnosticStore.record(
-                packageName = detectedPkg,
+                packageName = "$pkg [$sourceTag]",
                 hasMonetarySignal = true,
                 isOfferCandidate = true,
-                rawLines = rawTexts,
-                mergedLines = merged,
+                rawLines = rawLines,
+                mergedLines = TextNormalizer.mergeFragmentedNodes(rawLines),
                 parseSummary = summary
             )
         }
@@ -173,6 +324,9 @@ class OfferAccessibilityService : AccessibilityService() {
         if (::overlayManager.isInitialized) {
             overlayManager.hide()
         }
+        if (::textRecognizer.isInitialized) {
+            textRecognizer.close()
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -191,11 +345,6 @@ class OfferAccessibilityService : AccessibilityService() {
             l.contains("gboard")
     }
 
-    /**
-     * Combina os textos de TODAS as janelas visíveis de cada pacote permitido (ordenadas da camada
-     * mais alta para a mais baixa), priorizando o pacote que contiver uma oferta real (R$ + Aceitar/trechos).
-     * Isso evita que o mapa ("R$ 0,00") mascare o card flutuante da corrida.
-     */
     private fun extractCombinedFromWindows(
         event: AccessibilityEvent,
         monitoredPackages: Set<String>,
@@ -208,7 +357,6 @@ class OfferAccessibilityService : AccessibilityService() {
 
         val textsByPkg = LinkedHashMap<String, MutableList<String>>()
 
-        // 1. Todas as janelas interativas visíveis (topo -> fundo)
         val sortedWindows = try {
             windows?.sortedByDescending { it.layer }
         } catch (_: Exception) {
@@ -230,7 +378,6 @@ class OfferAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Fallback: rootInActiveWindow se ainda não coletado
         val activeRoot = rootInActiveWindow
         if (activeRoot != null) {
             try {
@@ -244,7 +391,6 @@ class OfferAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 3. Fallback: event.source
         if (textsByPkg.isEmpty()) {
             val source = event.source
             if (source != null) {
@@ -272,22 +418,17 @@ class OfferAccessibilityService : AccessibilityService() {
 
         if (textsByPkg.isEmpty()) return null
 
-        // Prioridade 1: pacote com tela de oferta real (R$ + Aceitar ou trechos km/min)
         for ((pkg, texts) in textsByPkg) {
             val merged = TextNormalizer.mergeFragmentedNodes(texts)
             if (TextNormalizer.isLikelyOfferScreen(merged)) {
                 return pkg to texts
             }
         }
-
-        // Prioridade 2: pacote com R$
         for ((pkg, texts) in textsByPkg) {
             if (TextNormalizer.containsMonetarySignal(texts)) {
                 return pkg to texts
             }
         }
-
-        // Prioridade 3: primeiro pacote não vazio encontrado
         val first = textsByPkg.entries.firstOrNull { it.value.isNotEmpty() } ?: return null
         return first.key to first.value
     }
@@ -354,6 +495,7 @@ class OfferAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val DEBOUNCE_MS = 250L
+        private const val OCR_COOLDOWN_MS = 2000L
         private const val MAX_TREE_DEPTH = 36
         private const val MAX_NODES = 500
     }

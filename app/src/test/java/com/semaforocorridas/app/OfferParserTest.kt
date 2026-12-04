@@ -202,4 +202,31 @@ class OfferParserTest {
         )
         assertNull(OfferParserDispatcher.parse("com.ubercab.driver", idleMapNodes))
     }
+
+    @Test
+    fun `20 - Print real 99 Moto R$ 5,90 com badge Area de risco na linha do embarque`() {
+        val nodes = listOf(
+            "Moto",
+            "R$5,90",
+            "1,2x",
+            "R$1,19/km",
+            "0% de Taxa99 semanal",
+            "R$0,56 Tarifa base dinâmica incl.",
+            "4,97 • 767 corridas",
+            "Perfil Essencial",
+            "8 min (2,2 km) Área de risco",
+            "Rua Sen. Melo Viana, 47, Itaúna",
+            "5 min (2,7 km)",
+            "AvenidaTrindade, 527 , Trindade",
+            "Aceitar"
+        )
+        val offer = OfferParserDispatcher.parse("com.app99.driver", nodes)!!
+        assertEquals(Platform.NINETY_NINE, offer.platform)
+        assertEquals(5.90, offer.offerAmountBrl!!, 0.001)
+        assertEquals(2.2, offer.pickupDistanceKm!!, 0.001)
+        assertEquals(2.7, offer.tripDistanceKm!!, 0.001)
+        assertEquals(8.0, offer.pickupMinutes!!, 0.001)
+        assertEquals(5.0, offer.tripMinutes!!, 0.001)
+        assertEquals(4.97, offer.passengerRating!!, 0.001)
+    }
 }
