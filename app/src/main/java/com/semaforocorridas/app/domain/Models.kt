@@ -47,6 +47,7 @@ data class PricingConfig(
     companion object {
         val DEFAULT_MONITORED_PACKAGES = setOf(
             "com.ubercab.driver",
+            "com.app99.driver",
             "com.taxis99.driver",
             "com.didi.brazil.driver",
             "com.didiglobal.driver"

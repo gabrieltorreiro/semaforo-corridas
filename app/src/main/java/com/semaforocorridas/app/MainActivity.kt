@@ -101,6 +101,9 @@ private fun MainScreen() {
 
     val savedConfig by prefsRepo.configFlow.collectAsState(initial = PricingConfig())
     val lastDump by DiagnosticStore.lastDump.collectAsState()
+    val serviceConnected by DiagnosticStore.isServiceConnected.collectAsState()
+    val eventsCount by DiagnosticStore.eventsReceivedCount.collectAsState()
+    val lastSeenPkg by DiagnosticStore.lastSeenPackage.collectAsState()
 
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibilityPerm by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
@@ -310,9 +313,9 @@ private fun MainScreen() {
                         label = { Text("Uber (Print)") }
                     )
                     FilterChip(
-                        selected = simPackage == "com.taxis99.driver",
+                        selected = simPackage == "com.app99.driver",
                         onClick = {
-                            simPackage = "com.taxis99.driver"
+                            simPackage = "com.app99.driver"
                             simText = PRESET_99_REAL
                         },
                         label = { Text("99 (Print)") }
@@ -400,10 +403,19 @@ private fun MainScreen() {
 
                 if (savedConfig.diagnosticModeEnabled) {
                     Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Serviço conectado: ${if (serviceConnected) "SIM" else "NÃO"} • Eventos lidos: $eventsCount" +
+                            (lastSeenPkg?.let { "
+Último pacote: $it" } ?: ""),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (serviceConnected) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
+                    )
+                    Spacer(Modifier.height(6.dp))
                     val dump = lastDump
                     if (dump == null) {
                         Text(
-                            "Aguardando próxima tela com R$ na Uber ou 99...",
+                            "Aguardando próxima tela da Uber ou 99...",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
