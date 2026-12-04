@@ -73,6 +73,7 @@ object TextNormalizer {
      */
     fun mergeFragmentedNodes(rawNodes: List<String>): List<String> {
         val cleaned = rawNodes
+            .flatMap { it.split('\n', '\r') }
             .map { it.replace('\u00A0', ' ').replace(WHITESPACE_REGEX, " ").trim() }
             .filter { it.isNotEmpty() }
 

@@ -16,7 +16,7 @@ data class DiagnosticDump(
     val parseSummary: String
 ) {
     fun formatForClipboard(): String = buildString {
-        appendLine("=== SEMÁFORO CORRIDAS v1.0.1 · DUMP DIAGNÓSTICO ===")
+        appendLine("=== SEMÁFORO CORRIDAS v1.0.4 · DUMP DIAGNÓSTICO ===")
         appendLine("Horário: $timestamp")
         appendLine("Pacote: $packageName")
         appendLine("Contém R$: $hasMonetarySignal")
@@ -30,10 +30,6 @@ data class DiagnosticDump(
     }
 }
 
-/**
- * Armazena exclusivamente em memória RAM o status do serviço e o último dump
- * da árvore de acessibilidade quando o Modo Diagnóstico está ativo.
- */
 object DiagnosticStore {
     private val _isServiceConnected = MutableStateFlow(false)
     val isServiceConnected: StateFlow<Boolean> = _isServiceConnected.asStateFlow()
@@ -44,11 +40,14 @@ object DiagnosticStore {
     private val _lastSeenPackage = MutableStateFlow<String?>(null)
     val lastSeenPackage: StateFlow<String?> = _lastSeenPackage.asStateFlow()
 
+    private val _recentPackages = MutableStateFlow<List<String>>(emptyList())
+    val recentPackages: StateFlow<List<String>> = _recentPackages.asStateFlow()
+
     private val _lastDump = MutableStateFlow<DiagnosticDump?>(null)
     val lastDump: StateFlow<DiagnosticDump?> = _lastDump.asStateFlow()
 
     @Volatile
-    private var lastMonetaryDumpTimeMs: Long = 0L
+    private var lastOfferDumpTimeMs: Long = 0L
 
     fun setServiceConnected(connected: Boolean) {
         _isServiceConnected.value = connected
@@ -57,23 +56,27 @@ object DiagnosticStore {
     fun recordEventHeartbeat(packageName: String) {
         _eventsReceivedCount.value = _eventsReceivedCount.value + 1
         _lastSeenPackage.value = packageName
+        val current = _recentPackages.value.toMutableList()
+        current.remove(packageName)
+        current.add(0, packageName)
+        _recentPackages.value = current.take(6)
     }
 
     fun record(
         packageName: String,
         hasMonetarySignal: Boolean,
+        isOfferCandidate: Boolean,
         rawLines: List<String>,
         mergedLines: List<String>,
         parseSummary: String
     ) {
         val now = System.currentTimeMillis()
-        // Protege o último dump com R$ por 30s para que a tela do mapa não o sobrescreva
-        // antes de o motorista voltar ao app para copiar o diagnóstico.
-        if (!hasMonetarySignal && _lastDump.value?.hasMonetarySignal == true && (now - lastMonetaryDumpTimeMs) < 30_000L) {
+        // Protege o último dump de oferta real por 45s para não ser sobrescrito ao trocar de tela
+        if (!isOfferCandidate && (now - lastOfferDumpTimeMs) < 45_000L) {
             return
         }
-        if (hasMonetarySignal) {
-            lastMonetaryDumpTimeMs = now
+        if (isOfferCandidate) {
+            lastOfferDumpTimeMs = now
         }
 
         val formatter = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR"))
@@ -81,14 +84,15 @@ object DiagnosticStore {
             timestamp = formatter.format(Date(now)),
             packageName = packageName,
             hasMonetarySignal = hasMonetarySignal,
-            rawLines = rawLines.take(150),
-            mergedLines = mergedLines.take(150),
+            rawLines = rawLines.take(200),
+            mergedLines = mergedLines.take(200),
             parseSummary = parseSummary
         )
     }
 
     fun clear() {
         _lastDump.value = null
-        lastMonetaryDumpTimeMs = 0L
+        _recentPackages.value = emptyList()
+        lastOfferDumpTimeMs = 0L
     }
 }

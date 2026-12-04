@@ -104,6 +104,7 @@ private fun MainScreen() {
     val serviceConnected by DiagnosticStore.isServiceConnected.collectAsState()
     val eventsCount by DiagnosticStore.eventsReceivedCount.collectAsState()
     val lastSeenPkg by DiagnosticStore.lastSeenPackage.collectAsState()
+    val recentPkgs by DiagnosticStore.recentPackages.collectAsState()
 
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibilityPerm by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
@@ -431,20 +432,22 @@ private fun MainScreen() {
                         fontFamily = FontFamily.Monospace,
                         color = if (serviceConnected) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
                     )
-                    if (lastSeenPkg != null && lastSeenPkg !in savedConfig.monitoredPackages) {
+                    val newPkgs = recentPkgs.filter { it !in savedConfig.monitoredPackages }
+                    if (newPkgs.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Button(
-                            onClick = {
-                                val pkgToAdd = lastSeenPkg ?: return@Button
-                                scope.launch {
-                                    prefsRepo.updateMonitoredPackages(savedConfig.monitoredPackages + pkgToAdd)
-                                    prefsRepo.setDiscoverAnyPackage(false)
-                                    Toast.makeText(context, "Pacote $pkgToAdd adicionado!", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Adicionar $lastSeenPkg à lista")
+                        newPkgs.forEach { pkgToAdd ->
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        prefsRepo.updateMonitoredPackages(savedConfig.monitoredPackages + pkgToAdd)
+                                        prefsRepo.setDiscoverAnyPackage(false)
+                                        Toast.makeText(context, "Pacote $pkgToAdd adicionado!", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                            ) {
+                                Text("Adicionar $pkgToAdd à lista", fontSize = 12.sp)
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
