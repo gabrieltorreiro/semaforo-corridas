@@ -21,7 +21,7 @@ class NinetyNineParser : PlatformOfferParser {
     private val dynamicRegex = Regex("(\\d+[.,]\\d+\\s*x|tarifa base din[aâ]mica.*)", RegexOption.IGNORE_CASE)
 
     private val excludedFareHints = listOf(
-        "/km", "por km", "tarifa base", "dinâmic", "dinamic", "incl.", "incluído",
+        "/km", "por km", "tarifa base", "passe de ganhos", "ganhos de", "próxima viagem", "proxima viagem", "expira em", "saldo", "dinâmic", "dinamic", "incl.", "incluído",
         "incluido", "taxa99", "taxa 99", "bônus", "bonus", "adicional"
     )
 

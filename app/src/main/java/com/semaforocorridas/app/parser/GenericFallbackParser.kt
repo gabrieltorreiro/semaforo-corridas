@@ -14,7 +14,7 @@ class GenericFallbackParser : PlatformOfferParser {
     private val ratingRegex = Regex("(?:[★⭐]\\s*)?([1-5][.,]\\d{1,2})(?!\\s*[xX%])")
 
     private val excludedFareHints = listOf(
-        "/km", "por km", "est.", "tarifa base", "incluído", "incluido", "incl.", "taxa", "bônus", "bonus"
+        "/km", "por km", "est.", "tarifa base", "passe de ganhos", "ganhos de", "próxima viagem", "proxima viagem", "expira em", "saldo", "incluído", "incluido", "incl.", "taxa", "bônus", "bonus"
     )
 
     override fun parse(normalizedNodes: List<String>): ParsedOffer? {

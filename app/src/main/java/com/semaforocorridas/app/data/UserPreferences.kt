@@ -27,6 +27,7 @@ class UserPreferencesRepository(private val context: Context) {
         val MIN_PASSENGER_RATING = doublePreferencesKey("min_passenger_rating")
         val OVERLAY_TIMEOUT_SEC = intPreferencesKey("overlay_timeout_seconds")
         val DIAGNOSTIC_MODE = booleanPreferencesKey("diagnostic_mode_enabled")
+        val DISCOVER_ANY_PKG = booleanPreferencesKey("discover_any_package_temp")
         val MONITORED_PACKAGES = stringSetPreferencesKey("monitored_packages")
     }
 
@@ -41,6 +42,7 @@ class UserPreferencesRepository(private val context: Context) {
             minPassengerRating = prefs[Keys.MIN_PASSENGER_RATING] ?: 4.70,
             overlayTimeoutSeconds = prefs[Keys.OVERLAY_TIMEOUT_SEC] ?: 15,
             diagnosticModeEnabled = prefs[Keys.DIAGNOSTIC_MODE] ?: false,
+            discoverAnyPackageTemp = prefs[Keys.DISCOVER_ANY_PKG] ?: false,
             monitoredPackages = prefs[Keys.MONITORED_PACKAGES]
                 ?: PricingConfig.DEFAULT_MONITORED_PACKAGES
         )
@@ -57,6 +59,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.MIN_PASSENGER_RATING] = config.minPassengerRating
             prefs[Keys.OVERLAY_TIMEOUT_SEC] = config.overlayTimeoutSeconds.coerceIn(3, 60)
             prefs[Keys.DIAGNOSTIC_MODE] = config.diagnosticModeEnabled
+            prefs[Keys.DISCOVER_ANY_PKG] = config.discoverAnyPackageTemp
             prefs[Keys.MONITORED_PACKAGES] = config.monitoredPackages
         }
     }
@@ -64,6 +67,13 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setDiagnosticMode(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DIAGNOSTIC_MODE] = enabled
+            if (!enabled) prefs[Keys.DISCOVER_ANY_PKG] = false
+        }
+    }
+
+    suspend fun setDiscoverAnyPackage(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DISCOVER_ANY_PKG] = enabled
         }
     }
 

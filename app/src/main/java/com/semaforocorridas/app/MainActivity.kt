@@ -403,6 +403,27 @@ private fun MainScreen() {
 
                 if (savedConfig.diagnosticModeEnabled) {
                     Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Descobrir pacote da 99 (temporário)", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(
+                                "Ligue só para abrir a 99 e descobrir o ID exato dela; depois desligue.",
+                                fontSize = 11.sp,
+                                color = Color(0xFFFBBF24)
+                            )
+                        }
+                        Switch(
+                            checked = savedConfig.discoverAnyPackageTemp,
+                            onCheckedChange = { enabled ->
+                                scope.launch { prefsRepo.setDiscoverAnyPackage(enabled) }
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Serviço conectado: ${if (serviceConnected) "SIM" else "NÃO"} • Eventos lidos: $eventsCount" +
                             (lastSeenPkg?.let { "\nÚltimo pacote: $it" } ?: ""),
@@ -410,6 +431,22 @@ private fun MainScreen() {
                         fontFamily = FontFamily.Monospace,
                         color = if (serviceConnected) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
                     )
+                    if (lastSeenPkg != null && lastSeenPkg !in savedConfig.monitoredPackages) {
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                val pkgToAdd = lastSeenPkg ?: return@Button
+                                scope.launch {
+                                    prefsRepo.updateMonitoredPackages(savedConfig.monitoredPackages + pkgToAdd)
+                                    prefsRepo.setDiscoverAnyPackage(false)
+                                    Toast.makeText(context, "Pacote $pkgToAdd adicionado!", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Adicionar $lastSeenPkg à lista")
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     val dump = lastDump
                     if (dump == null) {
@@ -426,17 +463,22 @@ private fun MainScreen() {
                             color = Color(0xFFE2E8F0)
                         )
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(
-                                    ClipData.newPlainText("Dump Semáforo Corridas", dump.formatForClipboard())
-                                )
-                                Toast.makeText(context, "Último dump copiado!", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Copiar último dump")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("Dump Semáforo Corridas", dump.formatForClipboard())
+                                    )
+                                    Toast.makeText(context, "Último dump copiado!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Copiar último dump")
+                            }
+                            OutlinedButton(onClick = { DiagnosticStore.clear() }) {
+                                Text("Limpar")
+                            }
                         }
                     }
                 }

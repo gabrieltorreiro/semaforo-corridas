@@ -186,4 +186,20 @@ class OfferParserTest {
         assertEquals(10.0, offer.totalDistanceKm, 0.001)
         assertEquals(20.0, offer.totalTripMinutesWithoutBuffer, 0.001)
     }
+
+    @Test
+    fun `19 - Mapa ocioso da Uber com Passe de ganhos de R$ 300 nao gera falso positivo`() {
+        val idleMapNodes = listOf(
+            "Página inicial",
+            "Uber Pro Azul",
+            "Você está offline",
+            "O Passe de ganhos de R$ 300 está ativo",
+            "Expira em 26 de mai., 01:29",
+            "+R$ 5,50",
+            "+R$ 3,25",
+            "+R$ 2,25",
+            "+R$ 11"
+        )
+        assertNull(OfferParserDispatcher.parse("com.ubercab.driver", idleMapNodes))
+    }
 }

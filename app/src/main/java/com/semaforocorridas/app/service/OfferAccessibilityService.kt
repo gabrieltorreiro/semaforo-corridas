@@ -22,10 +22,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Serviço de Acessibilidade 100% orientado a eventos e somente leitura.
- * - Lê tanto a janela principal quanto janelas flutuantes/modais da Uber e da 99
- *   usando flagRetrieveInteractiveWindows + windows + rootInActiveWindow + event.source.
- * - Sem Foreground Service, sem polling, sem GPS, sem rede, sem cliques automáticos.
- * - Debounce (280ms no XML + 250ms interno) e saída rápida (early-exit) sem padrão "R$".
+ * - Prioriza janelas interativas do topo (maior layer) para capturar cards flutuantes da Uber/99.
+ * - Ignora banners ociosos do mapa (ex.: "Passe de ganhos de R$ 300") exigindo sinal real de oferta.
+ * - Suporta descoberta temporária de pacote apenas quando ativada no Modo Diagnóstico.
  */
 class OfferAccessibilityService : AccessibilityService() {
 
@@ -48,7 +47,7 @@ class OfferAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             prefsRepo.configFlow.collectLatest { config ->
                 currentConfig = config
-                applyMonitoredPackages(config.monitoredPackages)
+                applyServiceFilter(config)
             }
         }
     }
@@ -57,23 +56,27 @@ class OfferAccessibilityService : AccessibilityService() {
         if (event == null) return
 
         val config = currentConfig
+        val discoverAny = config.diagnosticModeEnabled && config.discoverAnyPackageTemp
         val eventPkg = event.packageName?.toString()
         val isWindowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
 
-        // Ignora imediatamente eventos de apps não monitorados (exceto TYPE_WINDOWS_CHANGED,
-        // que vem com packageName == null quando uma janela flutuante aparece/desaparece)
-        if (!isWindowsChanged && (eventPkg == null || eventPkg !in config.monitoredPackages)) {
+        // Ignora imediatamente o próprio app para não sobrescrever o diagnóstico ao voltar para ele
+        if (eventPkg != null && eventPkg.startsWith(applicationContext.packageName)) {
             return
         }
 
-        // Debounce interno de 250ms para manter a CPU ociosa durante animações do mapa
+        // Em operação normal, filtra rigorosamente apenas os pacotes monitorados
+        if (!discoverAny && !isWindowsChanged && (eventPkg == null || eventPkg !in config.monitoredPackages)) {
+            return
+        }
+
         val now = SystemClock.elapsedRealtime()
         if (now - lastProcessedElapsedMs < DEBOUNCE_MS) {
             return
         }
         lastProcessedElapsedMs = now
 
-        val extracted = extractFromMonitoredWindows(event, config.monitoredPackages)
+        val extracted = extractFromWindows(event, config.monitoredPackages, discoverAny)
         if (extracted == null) {
             if (overlayManager.isShowing()) {
                 overlayManager.hide()
@@ -85,10 +88,20 @@ class OfferAccessibilityService : AccessibilityService() {
         val (detectedPkg, rawTexts) = extracted
         DiagnosticStore.recordEventHeartbeat(detectedPkg)
 
-        val hasMonetary = TextNormalizer.containsMonetarySignal(rawTexts)
+        // Se estava apenas descobrindo um pacote que ainda não está na lista monitorada,
+        // registra no diagnóstico e sai sem exibir overlay.
+        if (discoverAny && detectedPkg !in config.monitoredPackages) {
+            DiagnosticStore.record(
+                packageName = detectedPkg,
+                hasMonetarySignal = TextNormalizer.containsMonetarySignal(rawTexts),
+                rawLines = rawTexts,
+                mergedLines = emptyList(),
+                parseSummary = "Pacote descoberto (não monitorado ainda)"
+            )
+            return
+        }
 
-        // Saída rápida (early-exit): sem "R$" na tela, encerra imediatamente.
-        // Se o Modo Diagnóstico estiver ligado, registra a amostra em RAM para depuração.
+        val hasMonetary = TextNormalizer.containsMonetarySignal(rawTexts)
         if (!hasMonetary) {
             if (config.diagnosticModeEnabled && rawTexts.isNotEmpty()) {
                 DiagnosticStore.record(
@@ -120,7 +133,7 @@ class OfferAccessibilityService : AccessibilityService() {
                     hasMonetarySignal = true,
                     rawLines = rawTexts,
                     mergedLines = merged,
-                    parseSummary = "R$ detectado, mas nenhuma oferta identificada"
+                    parseSummary = "Tela com R$ ignorada (sem botão Aceitar ou trechos km/min)"
                 )
             }
             if (overlayManager.isShowing()) {
@@ -172,38 +185,41 @@ class OfferAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /**
-     * Varre todas as janelas interativas visíveis pertencentes aos pacotes monitorados
-     * (cobre cards flutuantes/modais da Uber e 99), com fallback para rootInActiveWindow e event.source.
-     * Prioriza a janela que contiver padrão monetário "R$".
-     */
-    private fun extractFromMonitoredWindows(
+    private fun extractFromWindows(
         event: AccessibilityEvent,
-        monitoredPackages: Set<String>
+        monitoredPackages: Set<String>,
+        discoverAny: Boolean
     ): Pair<String, List<String>>? {
+        val ownPkg = applicationContext.packageName
         var bestFallback: Pair<String, List<String>>? = null
 
-        // 1. Varre todas as janelas interativas (essencial para cards flutuantes da Uber/99)
-        val windowList = try {
-            windows
+        fun isAllowed(pkg: String?): Boolean {
+            if (pkg.isNullOrBlank()) return false
+            if (pkg.startsWith(ownPkg) || pkg == "com.android.systemui") return false
+            return discoverAny || pkg in monitoredPackages
+        }
+
+        // 1. Varre janelas interativas da mais alta (maior layer) para a mais baixa
+        val sortedWindows = try {
+            windows?.sortedByDescending { it.layer }
         } catch (_: Exception) {
             null
         }
 
-        if (!windowList.isNullOrEmpty()) {
-            for (win in windowList) {
+        if (!sortedWindows.isNullOrEmpty()) {
+            for (win in sortedWindows) {
                 val root = win.root ?: continue
                 try {
                     val pkg = root.packageName?.toString()
-                    if (pkg != null && pkg in monitoredPackages) {
+                    if (isAllowed(pkg)) {
                         val texts = mutableListOf<String>()
                         collectTextsSafely(root, texts, depth = 0)
                         if (texts.isNotEmpty()) {
                             if (TextNormalizer.containsMonetarySignal(texts)) {
-                                return pkg to texts
+                                return pkg!! to texts
                             }
                             if (bestFallback == null || texts.size > bestFallback.second.size) {
-                                bestFallback = pkg to texts
+                                bestFallback = pkg!! to texts
                             }
                         }
                     }
@@ -218,15 +234,15 @@ class OfferAccessibilityService : AccessibilityService() {
         if (activeRoot != null) {
             try {
                 val pkg = activeRoot.packageName?.toString()
-                if (pkg != null && pkg in monitoredPackages) {
+                if (isAllowed(pkg)) {
                     val texts = mutableListOf<String>()
                     collectTextsSafely(activeRoot, texts, depth = 0)
                     if (texts.isNotEmpty()) {
                         if (TextNormalizer.containsMonetarySignal(texts)) {
-                            return pkg to texts
+                            return pkg!! to texts
                         }
                         if (bestFallback == null) {
-                            bestFallback = pkg to texts
+                            bestFallback = pkg!! to texts
                         }
                     }
                 }
@@ -235,13 +251,13 @@ class OfferAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 3. Fallback: event.source (subindo até a raiz da janela do evento)
+        // 3. Fallback: event.source
         val source = event.source
         if (source != null) {
             var current: AccessibilityNodeInfo? = source
             try {
                 var steps = 0
-                while (current != null && steps < 16) {
+                while (current != null && steps < 20) {
                     val parent = current.parent ?: break
                     if (current !== source) safeRecycle(current)
                     current = parent
@@ -249,15 +265,15 @@ class OfferAccessibilityService : AccessibilityService() {
                 }
                 val rootNode = current
                 val pkg = rootNode?.packageName?.toString() ?: event.packageName?.toString()
-                if (rootNode != null && pkg != null && pkg in monitoredPackages) {
+                if (rootNode != null && isAllowed(pkg)) {
                     val texts = mutableListOf<String>()
                     collectTextsSafely(rootNode, texts, depth = 0)
                     if (texts.isNotEmpty()) {
                         if (TextNormalizer.containsMonetarySignal(texts)) {
-                            return pkg to texts
+                            return pkg!! to texts
                         }
                         if (bestFallback == null) {
-                            bestFallback = pkg to texts
+                            bestFallback = pkg!! to texts
                         }
                     }
                 }
@@ -270,12 +286,15 @@ class OfferAccessibilityService : AccessibilityService() {
         return bestFallback
     }
 
-    private fun applyMonitoredPackages(packages: Set<String>) {
+    private fun applyServiceFilter(config: PricingConfig) {
         val info: AccessibilityServiceInfo = serviceInfo ?: return
-        info.packageNames = if (packages.isEmpty()) {
+        val discoverAny = config.diagnosticModeEnabled && config.discoverAnyPackageTemp
+        info.packageNames = if (discoverAny) {
+            null
+        } else if (config.monitoredPackages.isEmpty()) {
             PricingConfig.DEFAULT_MONITORED_PACKAGES.toTypedArray()
         } else {
-            packages.toTypedArray()
+            config.monitoredPackages.toTypedArray()
         }
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
@@ -300,7 +319,8 @@ class OfferAccessibilityService : AccessibilityService() {
 
         if (!text.isNullOrEmpty()) {
             out.add(text)
-        } else if (!desc.isNullOrEmpty()) {
+        }
+        if (!desc.isNullOrEmpty() && desc != text && out.size < MAX_NODES) {
             out.add(desc)
         }
 
@@ -328,7 +348,7 @@ class OfferAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val DEBOUNCE_MS = 250L
-        private const val MAX_TREE_DEPTH = 28
-        private const val MAX_NODES = 180
+        private const val MAX_TREE_DEPTH = 36
+        private const val MAX_NODES = 500
     }
 }

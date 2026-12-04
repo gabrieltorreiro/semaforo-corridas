@@ -42,6 +42,7 @@ data class PricingConfig(
     val minPassengerRating: Double = 4.70,
     val overlayTimeoutSeconds: Int = 15,
     val diagnosticModeEnabled: Boolean = false,
+    val discoverAnyPackageTemp: Boolean = false,
     val monitoredPackages: Set<String> = DEFAULT_MONITORED_PACKAGES
 ) {
     companion object {

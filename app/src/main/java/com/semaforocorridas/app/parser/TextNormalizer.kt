@@ -48,6 +48,24 @@ object TextNormalizer {
         return rawNodes.any { MONETARY_PATTERN.containsMatchIn(it) }
     }
 
+    private val OFFER_CTA_KEYWORDS = listOf(
+        "aceitar", "tocar para aceitar", "confirmar corrida", "confirmar viagem", "exclusivo"
+    )
+
+    /**
+     * Evita falsos positivos no mapa ocioso (ex.: "O Passe de ganhos de R$ 300 está ativo").
+     * Exige presença de R$ combinada a botão de oferta ("Aceitar") ou ao menos 1 trecho (tempo + distância).
+     */
+    fun isLikelyOfferScreen(normalizedNodes: List<String>): Boolean {
+        if (!containsMonetarySignal(normalizedNodes)) return false
+        val hasOfferCta = normalizedNodes.any { node ->
+            val l = node.lowercase()
+            OFFER_CTA_KEYWORDS.any { l == it || l.contains(it) }
+        }
+        if (hasOfferCta) return true
+        return extractLegs(normalizedNodes).isNotEmpty()
+    }
+
     /**
      * Limpa espaços, remove duplicatas consecutivas e funde nós vizinhos fragmentados
      * (ex.: ["R$", "14,50"] -> ["R$ 14,50"], ["R$", "14", ",", "50"] -> ["R$ 14,50"],

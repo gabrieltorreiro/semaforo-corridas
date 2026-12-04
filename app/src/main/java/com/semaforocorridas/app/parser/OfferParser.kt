@@ -28,6 +28,7 @@ object OfferParserDispatcher {
         if (!TextNormalizer.containsMonetarySignal(rawNodes)) return null
         val normalized = TextNormalizer.mergeFragmentedNodes(rawNodes)
         if (normalized.isEmpty()) return null
+        if (!TextNormalizer.isLikelyOfferScreen(normalized)) return null
 
         val platform = detectPlatform(packageName)
         val primaryResult = when (platform) {

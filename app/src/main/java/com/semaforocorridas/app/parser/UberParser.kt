@@ -21,7 +21,7 @@ class UberParser : PlatformOfferParser {
 
     private val excludedFareHints = listOf(
         "/km", "por km", "est.", "estim", "incluído", "incluido",
-        "dinâmic", "dinamic", "adicional", "bônus", "bonus", "taxa", "tarifa base"
+        "dinâmic", "dinamic", "adicional", "bônus", "bonus", "taxa", "tarifa base", "passe de ganhos", "ganhos de", "próxima viagem", "proxima viagem", "expira em", "saldo"
     )
 
     override fun parse(normalizedNodes: List<String>): ParsedOffer? {
