@@ -405,8 +405,7 @@ private fun MainScreen() {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Serviço conectado: ${if (serviceConnected) "SIM" else "NÃO"} • Eventos lidos: $eventsCount" +
-                            (lastSeenPkg?.let { "
-Último pacote: $it" } ?: ""),
+                            (lastSeenPkg?.let { "\nÚltimo pacote: $it" } ?: ""),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = if (serviceConnected) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
