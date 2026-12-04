@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Semáforo Corridas</string>
+    <string name="accessibility_service_label">Semáforo Corridas (Leitura Uber/99)</string>
+    <string name="accessibility_service_description">Lê apenas os textos das ofertas de corrida da Uber e da 99 para calcular o ganho líquido por hora e por km em tempo real, 100% offline e sem cliques automáticos.</string>
+</resources>

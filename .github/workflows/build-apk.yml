@@ -1,0 +1,64 @@
+name: Build & Test Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Testes Unitários, Lint e Compilação do APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Executar testes unitários (JUnit)
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Executar análise estática (Android Lint)
+        run: gradle lintDebug --stacktrace
+
+      - name: Compilar APK Debug instalável
+        run: gradle assembleDebug --stacktrace
+
+      - name: Compilar APK Release (otimizado com R8)
+        run: gradle assembleRelease --stacktrace
+
+      - name: Publicar APK Debug para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: SemaforoCorridas-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publicar APK Release para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: SemaforoCorridas-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publicar relatório de testes e lint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-and-lint-reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
